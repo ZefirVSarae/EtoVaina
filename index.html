@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>World War Simulation</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/topojson-client@3"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #000;
+            overflow: hidden;
+            font-family: sans-serif;
+            color: white;
+        }
+
+        #map-container {
+            width: 100%;
+            height: 100%;
+            cursor: grab;
+        }
+
+        .country {
+            stroke-width: 0.3px;
+            transition: fill 0.4s ease, stroke 0.4s ease;
+        }
+
+        .label {
+            fill: white;
+            font-size: 9px;
+            font-weight: 600;
+            text-anchor: middle;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px #000;
+        }
+
+        #news-ticker {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            background: rgba(10, 10, 10, 0.95);
+            border-bottom: 1px solid #333;
+            padding: 8px;
+            font-size: 14px;
+            color: #ff3333;
+            text-align: center;
+            z-index: 10;
+            height: 34px;
+            box-sizing: border-box;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        #start-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.9);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+        }
+
+        .settings-box {
+            background: rgba(20, 20, 20, 0.8);
+            padding: 30px;
+            border: 1px solid #444;
+            border-radius: 10px;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        .settings-box label {
+            display: block;
+            margin-bottom: 15px;
+            font-size: 18px;
+        }
+
+        #speed-range {
+            width: 250px;
+            margin-bottom: 10px;
+        }
+
+        #speed-value {
+            font-weight: bold;
+            color: #ff3333;
+        }
+
+        #start-btn {
+            background: transparent;
+            color: #fff;
+            border: 2px solid #fff;
+            padding: 15px 40px;
+            font-size: 20px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        #start-btn:hover {
+            background: #fff;
+            color: #000;
+        }
+
+        #info-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.85);
+            border-left: 3px solid #fff;
+            padding: 12px;
+            display: none;
+            z-index: 15;
+            pointer-events: none;
+        }
+
+        .stat-val { font-weight: bold; color: #fff; }
+    </style>
+</head>
+<body>
+
+    <div id="news-ticker">Ожидание команды...</div>
+    <div id="map-container"></div>
+
+    <div id="info-panel">
+        <div id="info-name" style="font-size: 18px; margin-bottom: 5px;">Страна</div>
+        <div style="font-size: 12px; color: #aaa;">Мощность: <span id="info-power" class="stat-val">0</span></div>
+        <div style="font-size: 12px; color: #aaa;">Захвачено: <span id="info-count" class="stat-val">0</span></div>
+    </div>
+
+    <div id="start-overlay">
+        <div class="settings-box">
+            <label>Интервал захвата: <span id="speed-value">1.0</span> сек.</label>
+            <input type="range" id="speed-range" min="0.1" max="5.0" step="0.1" value="1.0">
+        </div>
+        <button id="start-btn">ВТОРЖЕНИЕ</button>
+    </div>
+
+<script>
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    
+    let tickRate = 1000;
+    let simulationRunning = false;
+    let countriesData = [];
+    let activeCountries = {}; 
+    let svg, g, path, projection, zoomBehavior;
+
+    const nameMap = {
+        "Russia": "Россия", "United States of America": "США", "China": "Китай", "Canada": "Канада",
+        "Brazil": "Бразилия", "Australia": "Австралия", "India": "Индия", "Argentina": "Аргентина",
+        "Kazakhstan": "Казахстан", "Algeria": "Алжир", "DR Congo": "ДР Конго", "Greenland": "Гренландия",
+        "Saudi Arabia": "Сауд. Аравия", "Mexico": "Мексика", "Indonesia": "Индонезия", "Sudan": "Судан",
+        "Libya": "Ливия", "Iran": "Иран", "Mongolia": "Монголия", "Peru": "Перу", "Chad": "Чад",
+        "Niger": "Нигер", "Angola": "Ангола", "Mali": "Мали", "South Africa": "ЮАР", "Colombia": "Колумбия",
+        "Ethiopia": "Эфиопия", "Bolivia": "Боливия", "Mauritania": "Мавритания", "Egypt": "Египет",
+        "Tanzania": "Танзания", "Nigeria": "Нигерия", "Venezuela": "Венесуэла", "Namibia": "Намибия",
+        "Pakistan": "Пакистан", "Mozambique": "Мозамбик", "Turkey": "Турция", "Chile": "Чили",
+        "Zambia": "Замбия", "Myanmar": "Мьянма", "Afghanistan": "Афганистан", "Somalia": "Сомали",
+        "Central African Rep.": "ЦАР", "South Sudan": "Юж. Судан", "Ukraine": "Украина", "Botswana": "Ботсвана",
+        "Madagascar": "Мадагаскар", "Kenya": "Кения", "France": "Франция", "Thailand": "Таиланд",
+        "Spain": "Испания", "Turkmenistan": "Туркмения", "Cameroon": "Камерун", "Papua New Guinea": "Папуа-Гвинея",
+        "Sweden": "Швеция", "Uzbekistan": "Узбекистан", "Morocco": "Марокко", "Iraq": "Ирак",
+        "Paraguay": "Парагвай", "Zimbabwe": "Зимбабве", "Japan": "Япония", "Germany": "Германия",
+        "Finland": "Финляндия", "Norway": "Норвегия", "Poland": "Польша", "Italy": "Италия",
+        "United Kingdom": "Великобритания", "Belarus": "Беларусь", "Romania": "Румыния"
+    };
+
+    function getRandomColor() {
+        const h = Math.floor(Math.random() * 360);
+        return `hsl(${h}, 70%, 50%)`;
+    }
+
+    async function init() {
+        svg = d3.select("#map-container").append("svg")
+            .attr("width", width)
+            .attr("height", height);
+
+        g = svg.append("g");
+
+        projection = d3.geoNaturalEarth1()
+            .scale(width / 5.5)
+            .translate([width / 2, height / 2.2]);
+
+        path = d3.geoPath().projection(projection);
+
+        zoomBehavior = d3.zoom()
+            .scaleExtent([1, 15])
+            .on("zoom", (event) => {
+                g.attr("transform", event.transform);
+                g.selectAll(".label")
+                    .style("font-size", `${Math.max(3, 9 / Math.sqrt(event.transform.k))}px`);
+            });
+
+        svg.call(zoomBehavior);
+
+        try {
+            const world = await d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json");
+            countriesData = topojson.feature(world, world.objects.countries).features;
+            const neighbors = topojson.neighbors(world.objects.countries.geometries);
+
+            countriesData.forEach((feature, index) => {
+                const rawName = feature.properties.name || "Страна " + index;
+                const ruName = nameMap[rawName] || rawName;
+                const area = path.area(feature);
+                const color = getRandomColor();
+
+                activeCountries[index] = {
+                    id: index,
+                    name: ruName,
+                    color: color,
+                    originalFeatures: [index],
+                    power: Math.floor(area) + 50,
+                    conqueredCount: 0,
+                    neighbors: neighbors[index],
+                    active: true,
+                    center: path.centroid(feature)
+                };
+            });
+
+            renderMap();
+        } catch (e) {
+            document.getElementById("news-ticker").innerText = "Ошибка загрузки данных.";
+        }
+    }
+
+    function renderMap() {
+        g.selectAll("path")
+            .data(countriesData)
+            .enter().append("path")
+            .attr("d", path)
+            .attr("class", "country")
+            .attr("id", (d, i) => "country-" + i)
+            .attr("fill", (d, i) => activeCountries[i].color)
+            .attr("stroke", (d, i) => "#111")
+            .on("click", (e, d) => showInfo(countriesData.indexOf(d)));
+
+        updateLabels();
+    }
+
+    function updateLabels() {
+        const activeOwners = Object.values(activeCountries).filter(c => c.active);
+        
+        const labels = g.selectAll(".label")
+            .data(activeOwners, d => d.id);
+
+        labels.exit().remove();
+
+        labels.enter()
+            .append("text")
+            .attr("class", "label")
+            .merge(labels)
+            .attr("x", d => d.center[0])
+            .attr("y", d => d.center[1])
+            .text(d => d.name)
+            .style("opacity", d => d.power > 100 ? 1 : 0);
+    }
+
+    function showInfo(featureIndex) {
+        let owner = null;
+        for (const id in activeCountries) {
+            if (activeCountries[id].active && activeCountries[id].originalFeatures.includes(featureIndex)) {
+                owner = activeCountries[id];
+                break;
+            }
+        }
+
+        if (owner) {
+            const panel = document.getElementById("info-panel");
+            panel.style.display = "block";
+            document.getElementById("info-name").innerText = owner.name;
+            document.getElementById("info-power").innerText = Math.floor(owner.power);
+            document.getElementById("info-count").innerText = owner.conqueredCount;
+        }
+    }
+
+    function gameTick() {
+        const actives = Object.values(activeCountries).filter(c => c.active);
+        if (actives.length <= 1) return;
+
+        const attacker = actives[Math.floor(Math.random() * actives.length)];
+        
+        let potentialVictims = new Set();
+        attacker.originalFeatures.forEach(fIdx => {
+            activeCountries[fIdx].neighbors.forEach(nIdx => {
+                let owner = null;
+                for (const id in activeCountries) {
+                    if (activeCountries[id].active && activeCountries[id].originalFeatures.includes(nIdx)) {
+                        owner = activeCountries[id];
+                        break;
+                    }
+                }
+                if (owner && owner.id !== attacker.id) potentialVictims.add(owner);
+            });
+        });
+
+        if (potentialVictims.size === 0) return;
+
+        const victim = Array.from(potentialVictims)[Math.floor(Math.random() * potentialVictims.size)];
+
+        if (attacker.power < victim.power) return;
+
+        victim.active = false;
+        const victimParts = [...victim.originalFeatures];
+        attacker.originalFeatures.push(...victimParts);
+        attacker.power += victim.power * 0.5;
+        attacker.conqueredCount += (1 + victim.conqueredCount);
+
+        const attackerSelector = attacker.originalFeatures.map(i => "#country-" + i).join(",");
+        
+        d3.selectAll(attackerSelector)
+            .transition()
+            .duration(500)
+            .attr("fill", attacker.color)
+            .attr("stroke", attacker.color);
+
+        let xSum = 0, ySum = 0, count = 0;
+        attacker.originalFeatures.forEach(idx => {
+            const c = path.centroid(countriesData[idx]);
+            if (!isNaN(c[0])) {
+                xSum += c[0]; ySum += c[1]; count++;
+            }
+        });
+        attacker.center = [xSum / count, ySum / count];
+
+        document.getElementById("news-ticker").innerText = `${attacker.name} поглощает ${victim.name}`;
+        
+        updateLabels();
+    }
+
+    const speedRange = document.getElementById("speed-range");
+    const speedValue = document.getElementById("speed-value");
+    
+    speedRange.oninput = () => {
+        speedValue.innerText = speedRange.value;
+        tickRate = parseFloat(speedRange.value) * 1000;
+    };
+
+    document.getElementById("start-btn").onclick = () => {
+        document.getElementById("start-overlay").style.display = "none";
+        simulationRunning = true;
+        // Используем рекурсивный setTimeout для поддержки динамического изменения скорости если нужно, 
+        // но здесь просто запускаем цикл с выбранным tickRate
+        const runSimulation = () => {
+            if (simulationRunning) {
+                gameTick();
+                setTimeout(runSimulation, tickRate);
+            }
+        };
+        runSimulation();
+    };
+
+    window.onload = init;
+</script>
+</body>
+</html>
+
+  
